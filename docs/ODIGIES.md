@@ -131,8 +131,23 @@ mm.password=enc:...
 ```
 
 - Ο κωδικός γράφεται μόνο **σφραγισμένος** (`enc:`, AES-256-GCM). Το κλειδί είναι χωριστά, στο `/etc/ee-api/link.key` (ή `EE_LINK_KEY`): `java -cp ee-api.jar ee.api.Seal < κωδικός`.
-- Οι χρήστες `ee_link` του bank και του mini-market χρειάζονται μόνο ανάγνωση. Στο mini-market θέλει το δικαίωμα `REP_VAT`.
-- Η εγκατάσταση στο lab, με ένα script που τα φτιάχνει όλα αυτά χωρίς να δει κανείς κωδικό, είναι η φάση 4.
+- Οι χρήστες `ee_link`: στο bank **MANAGER** (τη μισθοδοσία τη διαβάζει μόνο MANAGER)· στο mini-market μόνο ο ρόλος `EE_LINK`, δηλαδή η οθόνη `REP_VAT` για ανάγνωση (τα Ζ).
+
+Όλα αυτά τα φτιάχνει ένα script, στο forms1, χωρίς να δει ή να γράψει κανείς κωδικό:
+
+```bash
+sudo ~oracle/esoda-exoda/api/ee_link.sh
+lab_update --force ee          # το link.properties στο k3s (Secret ee-link)
+```
+
+1. Στη βάση του bank (`/@BK_DB` του wallet) ο χρήστης `ee_link`, MANAGER, με νέο τυχαίο κωδικό.
+2. Στη βάση του mini-market (`/@MM_DB`) ο χρήστης `ee_link` με μόνο τον ρόλο `EE_LINK` (`REP_VAT`: ανάγνωση).
+3. Το `/etc/ee-api/link.properties` με τους κωδικούς σφραγισμένους, και το κλειδί `/etc/ee-api/link.key` (μόνο ο root τα διαβάζει).
+4. Ρωτά το bank και το mini-market αν δέχονται τον `ee_link`.
+
+Οι διευθύνσεις στο αρχείο είναι αυτές μέσα στο k3s (`http://bk-api.bank.svc.cluster.local`, `http://mm-api.mm.svc.cluster.local:8300`): στο DR site το ee-api μιλά με το bank και το mini-market του DR. Όποτε ξανατρέξει, βάζει νέους κωδικούς· μετά ξανά `lab_update --force ee`.
+
+Στη σελίδα «Συνδέσεις» (ADMIN) ορίζεις ακόμα τον εργοδότη της μισθοδοσίας (`PY_EMPLOYER`) και τους λογαριασμούς της επιχείρησης (IBAN).
 
 ## 2γ. Στο lab (k3s)
 
@@ -145,7 +160,7 @@ mm.password=enc:...
 | Η βάση | EEPDB, υπηρεσία `ee_rw` του Data Guard (όποιο είναι primary), χρήστης EE |
 | Ο κωδικός του EE | Secret `ee-db`· τον ζητά το `deploy.sh` την πρώτη φορά (ποτέ σε αρχείο) |
 | Οι κωδικοί των χρηστών | Το bk-api του ίδιου cluster (`http://bk-api.bank.svc.cluster.local`) |
-| Οι συνδέσεις | Secret `ee-link` (`link.properties` και `link.key`)· χωρίς αυτό δεν τρέχουν |
+| Οι συνδέσεις | Secret `ee-link` (`link.properties` και `link.key`, από το `api/ee_link.sh`, §2β)· χωρίς αυτό δεν τρέχουν |
 
 Το βάζει και το ενημερώνει το `lab_update` του bank (στο forms1):
 
