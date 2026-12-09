@@ -34,10 +34,12 @@ prompt == the tables
 @EE_TABLES.sql
 prompt == the VAT, the kinds of documents, the categories
 @EE_BASE.sql
-prompt == the packages EE_CORE (the rules), EE_AUTH (the users and their sessions) and the views of the reports
+prompt == the packages EE_CORE (the rules), EE_AUTH (the users and their sessions), EE_LINK (the other systems)
+prompt == and the views of the reports
 @EE_CORE.sql
 @EE_AUTH.sql
 @EE_REPORT.sql
+@EE_LINK.sql
 set define on
 prompt == &demo_file
 @&demo_file

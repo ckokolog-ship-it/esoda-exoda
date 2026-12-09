@@ -39,6 +39,12 @@ import java.util.Map;
  *   GET  /api/partners                   POST /api/partners {name, afm, iban}   POST /api/partners/{id} {+ active}
  *   GET  /api/categories                 POST /api/categories {kind, name, vat_code, e3_code}   POST /api/categories/{id}
  *   GET  /api/users                      POST /api/users {username, full_name, role, active}
+ *   GET  /api/link                       the links (Link): their runs, settings, accounts at the bank   (ADMIN)
+ *   POST /api/link/run {code}            a link now (MM, PY, BK; none: all)                              (ADMIN)
+ *   POST /api/link/settings {name: value, ...}    POST /api/link/accounts {id, iban, name, active}       (ADMIN)
+ *   GET  /api/bank/moves?status (N, E, X, A, ALL)&from&to     the moves of the bank, to be matched
+ *   POST /api/bank/moves/{id}/entry {category_id, vat_code, doc_type, doc_no, partner_id, descr}   (EDIT)
+ *   POST /api/bank/moves/{id}/link {entry_id}    /ignore {note}    /reopen                          (EDIT)
  *   GET  /api/health                     (no login) the service and its database
  * </pre>
  */
@@ -47,10 +53,12 @@ final class Api {
     private static final List<String> ROLES = List.of("VIEW", "EDIT", "ADMIN");
     private final Db db;
     private final Bank bank;
+    private final Link link;
 
-    Api(Db db, Bank bank) {
+    Api(Db db, Bank bank, Link link) {
         this.db = db;
         this.bank = bank;
+        this.link = link;
     }
 
     record User(String username, String role, String tokenHash) {
@@ -263,14 +271,57 @@ final class Api {
                         select c.id, c.kind, c.name, c.vat_code, c.e3_code, c.active, count(e.id) entries
                         from ee_category c left join ee_entry e on e.category_id = c.id and e.status = 'A'
                         group by c.id, c.kind, c.name, c.vat_code, c.e3_code, c.active order by c.kind desc, c.name""");
+            case "link": {
+                need(u, "ADMIN");
+                return linkState(c);
+            }
+            case "bank": {
+                if (n != 2 || !"moves".equals(p[1])) {
+                    break;
+                }
+                LocalDate to = Http.date(q, "to", LocalDate.of(2999, 12, 31));
+                LocalDate from = Http.date(q, "from", LocalDate.of(1900, 1, 1));
+                String status = q.getOrDefault("status", "N");
+                return Db.rows(c, """
+                        select id, account_id, iban, account, bank_entry_id, to_char(book_date, 'YYYY-MM-DD') book_date,
+                               descr, amount, kind, op, status, entry_id, own_entry, note, changed_by,
+                               to_char(changed_at, 'YYYY-MM-DD"T"HH24:MI') changed_at, to_char(entry_date, 'YYYY-MM-DD') entry_date,
+                               doc_type, doc_no, entry_gross, entry_status, category
+                        from ee_bank_move_v where book_date between ? and ? and (? = 'ALL' or status = ?)
+                        order by book_date desc, id desc fetch first 2000 rows only""", from, to, status, status);
+            }
             case "users":
                 need(u, "ADMIN");
                 return Db.rows(c, """
                         select username, full_name, role, active, to_char(last_login, 'YYYY-MM-DD"T"HH24:MI') last_login
                         from ee_user order by username""");
             default:
-                throw new Http.Fail(404, "not_found", "no such call");
+                break;
         }
+        throw new Http.Fail(404, "not_found", "no such call");
+    }
+
+    private Map<String, Object> linkState(Connection c) throws SQLException {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("where", link.where());
+        r.put("runs", Db.rows(c, """
+                select code, to_char(running_since, 'YYYY-MM-DD"T"HH24:MI') running_since,
+                       to_char(last_run, 'YYYY-MM-DD"T"HH24:MI') last_run, to_char(last_ok, 'YYYY-MM-DD"T"HH24:MI') last_ok,
+                       last_added, last_failed, last_error
+                from ee_link_run order by decode(code, 'MM', 1, 'PY', 2, 3)"""));
+        Map<String, Object> st = new LinkedHashMap<>();
+        for (Map<String, Object> x : Db.rows(c, "select name, value from ee_setting where name like 'LINK\\_%' escape '\\' or name = 'PY_EMPLOYER'")) {
+            st.put(String.valueOf(x.get("name")), x.get("value"));
+        }
+        st.putIfAbsent("LINK_FROM", null);
+        st.putIfAbsent("PY_EMPLOYER", null);
+        r.put("settings", st);
+        r.put("link_from", Db.rows(c, "select to_char(ee_link.link_from, 'YYYY-MM-DD') d from dual").get(0).get("d"));
+        r.put("accounts", Db.rows(c, """
+                select a.id, a.iban, a.name, a.bank_id, a.active,
+                       (select count(*) from ee_bank_move m where m.account_id = a.id and m.status = 'N') waiting
+                from ee_bank_account a order by a.id"""));
+        return r;
     }
 
     // -- writes ------------------------------------------------------------------------------------------------
@@ -364,6 +415,67 @@ final class Api {
                     break;
                 }
                 return Db.rows(c, "select id, kind, name, vat_code, e3_code, active from ee_category where id = ?", id).get(0);
+            }
+            case "link": {
+                need(u, "ADMIN");
+                if (n == 2 && "run".equals(p[1])) {
+                    String code = Http.text(in, "code", false);
+                    List<Object> runs = new java.util.ArrayList<>();
+                    for (String k : Link.CODES) {
+                        if (code == null || code.isBlank() || k.equalsIgnoreCase(code)) {
+                            runs.add(link.run(k));
+                        }
+                    }
+                    if (runs.isEmpty()) {
+                        throw new Http.Fail(400, "bad_code", "code: MM, PY, BK");
+                    }
+                    Map<String, Object> r = linkState(c);
+                    r.put("ran", runs);
+                    return r;
+                }
+                if (n == 2 && "settings".equals(p[1])) {
+                    for (Map.Entry<String, Object> e : in.entrySet()) {
+                        Db.exec(c, "begin ee_link.set_setting(?, ?); end;", e.getKey(),
+                                e.getValue() == null ? null : e.getValue() instanceof Double d && d == Math.rint(d)
+                                        ? String.valueOf(d.longValue()) : String.valueOf(e.getValue()).trim());
+                    }
+                    return linkState(c);
+                }
+                if (n == 2 && "accounts".equals(p[1])) {
+                    BigDecimal id = Http.decimal(in, "id", null);
+                    Db.exec(c, "declare v number; begin v := ee_link.set_account(?, ?, ?, nvl(?, 'Y')); end;",
+                            id, Http.text(in, "iban", false), Http.text(in, "name", false), yn(in, "active"));
+                    return linkState(c);
+                }
+                break;
+            }
+            case "bank": {
+                need(u, "EDIT");
+                if (n != 4 || !"moves".equals(p[1])) {
+                    break;
+                }
+                long id = Http.id(p[2]);
+                switch (p[3]) {
+                    case "entry" -> {
+                        try (CallableStatement cs = c.prepareCall("""
+                                begin ? := ee_link.move_to_entry(?, ?, ?, nvl(?, 'ΤΡΑΠ'), ?, ?, ?); end;""")) {
+                            cs.registerOutParameter(1, Types.NUMERIC);
+                            cs.setLong(2, id);
+                            setNum(cs, 3, Http.decimal(in, "category_id", null));
+                            cs.setString(4, Http.text(in, "vat_code", false));
+                            cs.setString(5, Http.text(in, "doc_type", false));
+                            cs.setString(6, Http.text(in, "doc_no", false));
+                            setNum(cs, 7, Http.decimal(in, "partner_id", null));
+                            cs.setString(8, Http.text(in, "descr", false));
+                            cs.execute();
+                        }
+                    }
+                    case "link" -> Db.exec(c, "begin ee_link.move_link(?, ?); end;", id, Http.decimal(in, "entry_id", null));
+                    case "ignore" -> Db.exec(c, "begin ee_link.move_ignore(?, ?); end;", id, Http.text(in, "note", false));
+                    case "reopen" -> Db.exec(c, "begin ee_link.move_reopen(?); end;", id);
+                    default -> throw new Http.Fail(404, "not_found", "no such call");
+                }
+                return Db.rows(c, "select id, status, entry_id, own_entry, note from ee_bank_move where id = ?", id).get(0);
             }
             case "users": {
                 need(u, "ADMIN");

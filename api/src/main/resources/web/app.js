@@ -91,6 +91,8 @@ const MENU = [
   ['#/periods', 'Μήνες', 'VIEW'],
   ['#/partners', 'Συναλλασσόμενοι', 'VIEW'],
   ['#/categories', 'Κατηγορίες', 'VIEW'],
+  ['#/bank', 'Τράπεζα', 'VIEW'],
+  ['#/links', 'Συνδέσεις', 'ADMIN'],
   ['#/users', 'Χρήστες', 'ADMIN'],
 ];
 
@@ -449,9 +451,208 @@ async function usersPage(params, live) {
   await load();
 }
 
+// -- the bank: its moves, matched ----------------------------------------------------------------------------
+
+const MOVE = { N: 'Προς αντιστοίχιση', E: 'Εγγραφή', A: 'Αυτόματα', X: 'Όχι για το βιβλίο' };
+
+async function bankPage(params, live) {
+  const L = await getLists();
+  const status = el('select', { name: 'status' }, [...Object.entries(MOVE), ['ALL', 'Όλες']].map(([k, t]) => el('option', { value: k }, t)));
+  status.value = params.get('status') || 'N';
+  const from = el('input', { type: 'date', name: 'from', value: params.get('from') || '' });
+  const to = el('input', { type: 'date', name: 'to', value: params.get('to') || '' });
+  const box = el('div', { id: 'move-form' });
+  const out = el('div', { id: 'moves' });
+  if (!live()) return;            // (another page asked for meanwhile: it draws, not this one)
+  show(el('h1', {}, 'Κινήσεις τράπεζας'),
+    el('p', { class: 'muted' }, 'Οι κινήσεις των λογαριασμών της επιχείρησης. Δεν γίνονται εγγραφές μόνες τους, γιατί τα Ζ και η μισθοδοσία μπαίνουν ήδη από τις συνδέσεις. Κάθε κίνηση: εγγραφή, σύνδεση με εγγραφή που υπάρχει, ή «όχι για το βιβλίο». Οι προμήθειες της τράπεζας γίνονται εγγραφές αυτόματα.'),
+    el('form', {
+      class: 'row panel',
+      onsubmit: (ev) => { ev.preventDefault(); location.hash = '#/bank?' + new URLSearchParams({ status: status.value, from: from.value, to: to.value }); },
+    }, el('label', {}, 'Κατάσταση', status), el('label', {}, 'Από', from), el('label', {}, 'Έως', to),
+    el('button', { type: 'submit' }, 'Εμφάνιση')), box, out);
+  async function load() {
+    let rows;
+    const q = { status: status.value };
+    if (from.value) q.from = from.value;
+    if (to.value) q.to = to.value;
+    try { rows = await api('bank/moves?' + new URLSearchParams(q)); } catch (e) { fail(e); return; }
+    out.replaceChildren(rows.length ? table(
+      [['Ημ/νία'], ['Λογαριασμός', 'hide-phone'], ['Περιγραφή'], ['Ποσό', 'num'], ['Κατάσταση'], ['Εγγραφή / σημείωση', 'hide-phone'], ['']],
+      rows.map((m) => el('tr', { 'data-id': m.id },
+        el('td', {}, day(m.book_date)), el('td', { class: 'hide-phone' }, m.account),
+        el('td', {}, m.descr || ''), num(m.amount, Number(m.amount) < 0 ? 'neg' : 'pos'),
+        el('td', {}, el('span', { class: 'tag m' + m.status }, MOVE[m.status])),
+        el('td', { class: 'hide-phone' }, m.entry_id ? [day(m.entry_date), m.doc_type, m.doc_no, m.category, m.entry_status === 'X' ? '(ακυρωμένη)' : null].filter(Boolean).join(' · ') : m.note || ''),
+        el('td', { class: 'num' }, !may('EDIT') ? null : m.status === 'N' ? [
+          el('button', { type: 'button', class: 'primary', onclick: () => moveEntry(box, L, m, load) }, 'Εγγραφή'), ' ',
+          el('button', { type: 'button', onclick: () => moveLink(box, m, load) }, 'Σύνδεση'), ' ',
+          el('button', { type: 'button', onclick: () => moveIgnore(m, load) }, 'Όχι για το βιβλίο')]
+          : el('button', { type: 'button', onclick: () => moveAct(m, 'reopen', {}, 'Ξανά προς αντιστοίχιση', load) }, 'Επαναφορά')))))
+      : el('p', { class: 'muted' }, 'Καμία κίνηση.'));
+  }
+  await load();
+}
+
+async function moveAct(m, what, body, said, done) {
+  try { await api(`bank/moves/${m.id}/${what}`, body); toast(said); await done(); } catch (e) { fail(e); }
+}
+
+function moveIgnore(m, done) {
+  const note = prompt(`Η κίνηση ${money(m.amount)} € (${m.descr || ''}) δεν είναι για το βιβλίο. Γιατί (π.χ. κατάθεση των μετρητών ενός Ζ);`);
+  if (note !== null) moveAct(m, 'ignore', { note }, 'Σημειώθηκε', done);
+}
+
+// an entry made from a move: its amount the gross; money in an income, out an expense (or the credit of one)
+function moveEntry(box, L, m, done) {
+  const kind = Number(m.amount) > 0 ? 'I' : 'E';
+  const cats = L.categories.filter((c) => c.active === 'Y');
+  const category = el('select', { name: 'category_id', required: true },
+    el('optgroup', { label: kind === 'I' ? 'Έσοδα' : 'Έξοδα' }, options(cats.filter((c) => c.kind === kind), 'id', (c) => c.name)),
+    el('optgroup', { label: kind === 'I' ? 'Έξοδα (επιστροφή)' : 'Έσοδα (επιστροφή)' }, options(cats.filter((c) => c.kind !== kind), 'id', (c) => c.name)));
+  const vatCode = el('select', { name: 'vat_code' }, options(L.vat, 'code', (v) => v.descr));
+  const docType = el('select', { name: 'doc_type' }, options(L.doc_types, 'code', (d) => `${d.code} – ${d.descr}`));
+  docType.value = 'ΤΡΑΠ';
+  const docNo = el('input', { name: 'doc_no', class: 'w9' });
+  const partner = el('select', { name: 'partner_id' }, options(L.partners.filter((p) => p.active === 'Y'), 'id', (p) => p.name, '—'));
+  const descr = el('input', { name: 'descr', class: 'w20', value: m.descr || '' });
+  const pick = () => {
+    const c = L.categories.find((x) => String(x.id) === category.value);
+    if (c && c.vat_code) vatCode.value = c.vat_code;
+  };
+  category.addEventListener('change', pick);
+  pick();
+  box.replaceChildren(el('form', {
+    class: 'panel', id: 'move-entry',
+    onsubmit: async (ev) => {
+      ev.preventDefault();
+      try {
+        await api(`bank/moves/${m.id}/entry`, {
+          category_id: Number(category.value), vat_code: vatCode.value, doc_type: docType.value, doc_no: docNo.value || null,
+          partner_id: partner.value ? Number(partner.value) : null, descr: descr.value || null,
+        });
+        toast('Έγινε εγγραφή');
+        box.replaceChildren();
+        await done();
+      } catch (e) { fail(e); }
+    },
+  }, el('h2', {}, `Εγγραφή από την κίνηση ${day(m.book_date)}: ${money(m.amount)} €`),
+  el('p', { class: 'muted' }, 'Το ποσό της κίνησης είναι το σύνολο· το καθαρό και ο ΦΠΑ βγαίνουν από τον συντελεστή.'),
+  el('div', { class: 'row' }, el('label', {}, 'Κατηγορία', category), el('label', {}, 'Συντελεστής', vatCode),
+    el('label', {}, 'Παραστατικό', docType), el('label', {}, 'Αριθμός', docNo)),
+  el('div', { class: 'row' }, el('label', {}, 'Συναλλασσόμενος', partner), el('label', {}, 'Περιγραφή', descr)),
+  el('p', { class: 'row' }, el('button', { class: 'primary', type: 'submit' }, 'Εγγραφή'),
+    el('button', { type: 'button', onclick: () => box.replaceChildren() }, 'Άκυρο'))));
+}
+
+// a move linked to an entry there is: those of its amount, two months around its day
+async function moveLink(box, m, done) {
+  const d = new Date(m.book_date + 'T12:00:00Z');
+  const around = (k) => new Date(d.getTime() + k * 86400000).toISOString().slice(0, 10);
+  let rows;
+  try { rows = await api('entries?' + new URLSearchParams({ from: around(-62), to: around(62) })); } catch (e) { fail(e); return; }
+  const amount = Math.abs(Number(m.amount));
+  const fits = rows.filter((r) => Math.abs(Math.abs(Number(r.gross)) - amount) < 0.005);
+  const pick = el('select', { name: 'entry_id', required: true }, (fits.length ? fits : rows).map((r) => el('option', { value: String(r.id) },
+    `${day(r.entry_date)} · ${KIND[r.kind]} · ${[r.doc_type, r.doc_no].filter(Boolean).join(' ')} · ${r.category} · ${money(r.gross)} €`)));
+  box.replaceChildren(el('form', {
+    class: 'panel', id: 'move-link',
+    onsubmit: async (ev) => {
+      ev.preventDefault();
+      try { await api(`bank/moves/${m.id}/link`, { entry_id: Number(pick.value) }); toast('Συνδέθηκε'); box.replaceChildren(); await done(); } catch (e) { fail(e); }
+    },
+  }, el('h2', {}, `Σύνδεση της κίνησης ${day(m.book_date)}: ${money(m.amount)} €`),
+  el('p', { class: 'muted' }, fits.length ? 'Οι εγγραφές με το ίδιο σύνολο, δύο μήνες γύρω από την ημερομηνία της.' : 'Καμία εγγραφή με το ίδιο σύνολο· όλες των δύο μηνών γύρω της.'),
+  rows.length ? el('label', {}, 'Εγγραφή', pick) : el('p', {}, 'Καμία εγγραφή.'),
+  el('p', { class: 'row' }, rows.length ? el('button', { class: 'primary', type: 'submit' }, 'Σύνδεση') : null,
+    el('button', { type: 'button', onclick: () => box.replaceChildren() }, 'Άκυρο'))));
+}
+
+// -- the links: what comes from the other systems --------------------------------------------------------------
+
+const LINKS = { MM: 'Ζ του mini-market', PY: 'Μισθοδοσία', BK: 'Κινήσεις τράπεζας' };
+
+async function linksPage(params, live) {
+  const L = await getLists();
+  let s;
+  try { s = await api('link'); } catch (e) { fail(e); return; }
+  if (!live()) return;            // (another page asked for meanwhile: it draws, not this one)
+  const out = el('div', { id: 'links' });
+  show(el('h1', {}, 'Συνδέσεις'), out);
+  draw(s);
+  function draw(st) {
+    const set = st.settings;
+    const fromD = el('input', { type: 'date', name: 'LINK_FROM', value: set.LINK_FROM || '' });
+    const employer = el('input', { type: 'number', name: 'PY_EMPLOYER', class: 'w6', min: 1, value: set.PY_EMPLOYER || '' });
+    const catSel = (name, kind) => {
+      const x = el('select', { name }, options(L.categories.filter((c) => c.kind === kind && c.active === 'Y'), 'id', (c) => c.name));
+      x.value = set[name] || '';
+      return x;
+    };
+    const cz = catSel('LINK_CAT_Z', 'I');
+    const cg = catSel('LINK_CAT_PY_GROSS', 'E');
+    const ce = catSel('LINK_CAT_PY_EFKA', 'E');
+    const cf = catSel('LINK_CAT_BANK_FEE', 'E');
+    const iban = el('input', { name: 'iban', class: 'w20', required: true, placeholder: 'GR..' });
+    const aname = el('input', { name: 'name', class: 'w14', required: true });
+    const run = async (code) => {
+      try {
+        const r = await api('link/run', code ? { code } : {});
+        const said = r.ran.map((x) => `${LINKS[x.code]}: ` + (x.skipped ? (x.skipped === 'running' ? 'τρέχει ήδη' : 'δεν έχει ρυθμιστεί') : `${x.added} νέα` + (x.failed ? `, ${x.failed} λάθη` : '')));
+        toast(said.join(' · '), r.ran.some((x) => x.failed || x.error));
+        draw(r);
+      } catch (e) { fail(e); }
+    };
+    const save = async (body, said) => { try { draw(await api('link/settings', body)); toast(said); } catch (e) { fail(e); } };
+    out.replaceChildren(
+      el('section', { class: 'panel' }, el('h2', {}, 'Από πού'),
+        el('p', {}, 'Τράπεζα (μισθοδοσία, κινήσεις): ', st.where.bank ? el('b', {}, st.where.bank) : el('span', { class: 'neg' }, 'δεν έχει ρυθμιστεί')),
+        el('p', {}, 'Mini-market (Ζ): ', st.where.mm ? el('b', {}, st.where.mm) : el('span', { class: 'neg' }, 'δεν έχει ρυθμιστεί')),
+        el('p', { class: 'muted' }, (st.where.minutes > 0 ? `Τρέχουν μόνες τους κάθε ${st.where.minutes} λεπτά. ` : 'Τρέχουν μόνο από εδώ. ')
+          + `Φέρνουν από ${day(st.link_from)} και μετά (ή από μία εβδομάδα πριν από την τελευταία επιτυχία).`)),
+      el('section', { class: 'panel' }, el('h2', {}, 'Τελευταίες εκτελέσεις'),
+        table([['Σύνδεση'], ['Τελευταία', 'hide-phone'], ['Επιτυχία'], ['Νέα', 'num'], ['Λάθη', 'num'], ['Λάθος'], ['']],
+          st.runs.map((r) => el('tr', { 'data-code': r.code }, el('td', {}, LINKS[r.code]), el('td', { class: 'hide-phone' }, day(r.last_run)),
+            el('td', {}, day(r.last_ok)), el('td', { class: 'num' }, r.last_added ?? ''), el('td', { class: 'num' + (r.last_failed ? ' neg' : '') }, r.last_failed ?? ''),
+            el('td', { class: 'neg' }, r.last_error || ''),
+            el('td', { class: 'num' }, el('button', { type: 'button', onclick: () => run(r.code) }, r.running_since ? 'Τρέχει…' : 'Τώρα'))))),
+        el('p', { class: 'row' }, el('button', { type: 'button', class: 'primary', onclick: () => run(null) }, 'Όλες τώρα'))),
+      el('form', {
+        class: 'panel', id: 'link-settings',
+        onsubmit: (ev) => {
+          ev.preventDefault();
+          save({ LINK_FROM: fromD.value || null, PY_EMPLOYER: employer.value || null, LINK_CAT_Z: cz.value, LINK_CAT_PY_GROSS: cg.value,
+            LINK_CAT_PY_EFKA: ce.value, LINK_CAT_BANK_FEE: cf.value }, 'Αποθηκεύτηκε');
+        },
+      }, el('h2', {}, 'Ρυθμίσεις'),
+      el('div', { class: 'row' }, el('label', {}, 'Από', fromD), el('label', {}, 'Εργοδότης στη μισθοδοσία (αριθμός)', employer)),
+      el('div', { class: 'row' }, el('label', {}, 'Ζ: κατηγορία', cz), el('label', {}, 'Μικτά μισθοδοσίας', cg),
+        el('label', {}, 'Εισφορές εργοδότη', ce), el('label', {}, 'Προμήθειες τράπεζας', cf)),
+      el('p', { class: 'row' }, el('button', { class: 'primary', type: 'submit' }, 'Αποθήκευση'))),
+      el('section', { class: 'panel' }, el('h2', {}, 'Λογαριασμοί της επιχείρησης'),
+        st.accounts.length ? table([['IBAN'], ['Όνομα'], ['Στην τράπεζα', 'hide-phone'], ['Περιμένουν', 'num'], ['Ενεργός'], ['']],
+          st.accounts.map((a) => el('tr', {}, el('td', {}, a.iban), el('td', {}, a.name),
+            el('td', { class: 'hide-phone' }, a.bank_id ? '#' + a.bank_id : el('span', { class: 'muted' }, 'όχι ακόμα')),
+            el('td', { class: 'num' }, a.waiting ? el('a', { href: '#/bank?status=N' }, String(a.waiting)) : '0'),
+            el('td', {}, a.active === 'Y' ? 'Ναι' : 'Όχι'),
+            el('td', { class: 'num' }, el('button', {
+              type: 'button',
+              onclick: async () => { try { draw(await api('link/accounts', { id: a.id, iban: a.iban, name: a.name, active: a.active === 'Y' ? 'N' : 'Y' })); } catch (e) { fail(e); } },
+            }, a.active === 'Y' ? 'Απενεργοποίηση' : 'Ενεργοποίηση')))))
+          : el('p', { class: 'muted' }, 'Κανένας ακόμα.'),
+        el('form', {
+          class: 'row', id: 'link-account',
+          onsubmit: async (ev) => {
+            ev.preventDefault();
+            try { draw(await api('link/accounts', { iban: iban.value, name: aname.value })); toast('Προστέθηκε'); } catch (e) { fail(e); }
+          },
+        }, el('label', {}, 'IBAN', iban), el('label', {}, 'Όνομα', aname), el('button', { class: 'primary', type: 'submit' }, 'Προσθήκη'))));
+  }
+}
+
 // -- the routes ----------------------------------------------------------------------------------------------
 
-const PAGES = { book: bookPage, reports: reportsPage, periods: periodsPage, partners: partnersPage, categories: categoriesPage, users: usersPage };
+const PAGES = { book: bookPage, reports: reportsPage, periods: periodsPage, partners: partnersPage, categories: categoriesPage, bank: bankPage, links: linksPage, users: usersPage };
 
 let routeGen = 0;
 async function route() {
