@@ -168,8 +168,9 @@ create or replace package body ee_core as
       fail(9, 'δεν υπάρχει η κατηγορία ' || p_id);
   end;
 
-  -- the VAT code and amount of an entry, checked
-  procedure amounts(p_net number, p_vat_code varchar2, p_vat number, p_cat_vat varchar2,
+  -- the VAT code and amount of an entry, checked: up to 0.02 off the rate (the rounding of the issuer); a Z up to
+  -- 0.5% of its net (its VAT is the sum of that of its receipts, each rounded)
+  procedure amounts(p_net number, p_vat_code varchar2, p_vat number, p_cat_vat varchar2, p_doc_type varchar2,
                     o_code out varchar2, o_vat out number) is
     v_calc number;
   begin
@@ -179,7 +180,7 @@ create or replace package body ee_core as
     o_code := coalesce(p_vat_code, p_cat_vat, '0');
     v_calc := vat_of(p_net, o_code);
     o_vat := nvl(p_vat, v_calc);
-    if abs(o_vat - v_calc) > 0.02 then
+    if abs(o_vat - v_calc) > case when p_doc_type = 'Ζ' then greatest(0.02, abs(p_net) * 0.005) else 0.02 end then
       fail(12, 'ο ΦΠΑ ' || to_char(o_vat, 'FM999999990.00') || ' δεν είναι ' || o_code || '% του '
                || to_char(p_net, 'FM999999990.00') || ' (' || to_char(v_calc, 'FM999999990.00') || ')');
     end if;
@@ -207,7 +208,7 @@ create or replace package body ee_core as
       fail(13, 'η ημερομηνία');
     end if;
     category(p_category_id, v_kind, v_cat_vat, true);
-    amounts(p_net, p_vat_code, p_vat, v_cat_vat, v_code, v_vat);
+    amounts(p_net, p_vat_code, p_vat, v_cat_vat, p_doc_type, v_code, v_vat);
     if month_closed(p_date) = 'Y' then
       fail(10, 'ο μήνας ' || to_char(p_date, 'MM/YYYY') || ' είναι κλειστός');
     end if;
@@ -242,7 +243,7 @@ create or replace package body ee_core as
       fail(15, 'η εγγραφή είναι ακυρωμένη');
     end if;
     category(p_category_id, v_kind, v_cat_vat, false);
-    amounts(p_net, p_vat_code, p_vat, v_cat_vat, v_code, v_vat);
+    amounts(p_net, p_vat_code, p_vat, v_cat_vat, p_doc_type, v_code, v_vat);
     update ee_entry set kind = v_kind, category_id = p_category_id, entry_date = trunc(p_date), net = p_net,
                         vat_code = v_code, vat = v_vat, gross = p_net + v_vat, doc_type = nvl(p_doc_type, doc_type),
                         doc_no = p_doc_no, partner_id = p_partner_id, descr = p_descr,

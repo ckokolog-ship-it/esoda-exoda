@@ -46,6 +46,7 @@ tr.total td { font-weight: 700; border-top: 2px solid var(--line); }
 .neg { color: var(--bad); } .pos { color: var(--good); }
 .tag { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; background: var(--row); }
 .tag.I { color: var(--good); } .tag.E { color: var(--bad); }
+.tag.mN { color: var(--accent); font-weight: 600; } .tag.mE, .tag.mA { color: var(--good); } .tag.mX { color: var(--muted); }
 .figs { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
 .fig { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; min-width: 160px; }
 .fig b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
