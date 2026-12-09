@@ -32,7 +32,7 @@
 
 Στο k3s, στη θύρα **8600**: http://192.168.178.211:8600/ (`k3s/`). Το βάζει και το ενημερώνει το `lab_update ee` του bank. Αναλυτικά: [docs/ODIGIES.md §2γ](docs/ODIGIES.md).
 
-Επόμενο: το script που φτιάχνει τους χρήστες `ee_link` και το `link.properties` (σφραγισμένο).
+Οι συνδέσεις, μία φορά: `sudo ~oracle/esoda-exoda/api/ee_link.sh` και `lab_update --force ee` (ODIGIES §2β).
 
 ## Εγκατάσταση
 
