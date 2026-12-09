@@ -83,6 +83,23 @@ create table if not exists ee_entry (
   constraint ee_entry_sign_ck check ((net >= 0 and vat >= 0) or (net <= 0 and vat <= 0)),  -- a credit note: both <= 0
   constraint ee_entry_cancel_ck check (status = 'A' or cancel_reason is not null)
 );
+-- who wrote or changed it last: the user of the page (the REST service sets the client identifier of the session),
+-- else the user of the database (SQL*Plus); columns added after the first version: a later install adds them
+declare
+  procedure add_col(p_col varchar2, p_def varchar2) is
+    n number;
+  begin
+    select count(*) into n from user_tab_columns where table_name = 'EE_ENTRY' and column_name = upper(p_col);
+    if n = 0 then
+      execute immediate 'alter table ee_entry add (' || p_col || ' ' || p_def || ')';
+    end if;
+  end;
+begin
+  add_col('changed_at', 'date');
+  add_col('changed_by', 'varchar2(60)');
+  execute immediate 'alter table ee_entry modify (created_by default nvl(sys_context(''userenv'', ''client_identifier''), user))';
+end;
+/
 create index if not exists ee_entry_date_ix on ee_entry (entry_date);
 create index if not exists ee_entry_category_ix on ee_entry (category_id);
 create index if not exists ee_entry_partner_ix on ee_entry (partner_id);
@@ -104,6 +121,10 @@ declare
 begin
   if inserting or updating then
     stop(:new.entry_date);
+  end if;
+  if updating then
+    :new.changed_at := sysdate;
+    :new.changed_by := nvl(sys_context('userenv', 'client_identifier'), user);
   end if;
   if updating or deleting then
     stop(:old.entry_date);

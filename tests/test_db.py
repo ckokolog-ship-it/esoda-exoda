@@ -65,7 +65,7 @@ def test_all_objects_valid(cur):
     cur.execute("select count(*) from user_objects where status <> 'VALID'")
     assert cur.fetchone()[0] == 0
     cur.execute("select count(*) from user_tables where table_name like 'EE\\_%' escape '\\'")
-    assert cur.fetchone()[0] == 7
+    assert cur.fetchone()[0] == 9
 
 
 def test_the_base_rows(cur):

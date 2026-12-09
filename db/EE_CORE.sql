@@ -273,14 +273,14 @@ create or replace package body ee_core as
     check_month(p_year, p_month);
     merge into ee_period p using (select p_year year, p_month month from dual) s
     on (p.year = s.year and p.month = s.month)
-    when matched then update set closed = 'Y', closed_at = sysdate, closed_by = user
-    when not matched then insert (year, month, closed, closed_at, closed_by) values (s.year, s.month, 'Y', sysdate, user);
+    when matched then update set closed = 'Y', closed_at = sysdate, closed_by = nvl(sys_context('userenv', 'client_identifier'), user)
+    when not matched then insert (year, month, closed, closed_at, closed_by) values (s.year, s.month, 'Y', sysdate, nvl(sys_context('userenv', 'client_identifier'), user));
   end;
 
   procedure open_month(p_year number, p_month number) is
   begin
     check_month(p_year, p_month);
-    update ee_period set closed = 'N', closed_at = sysdate, closed_by = user where year = p_year and month = p_month;
+    update ee_period set closed = 'N', closed_at = sysdate, closed_by = nvl(sys_context('userenv', 'client_identifier'), user) where year = p_year and month = p_month;
   end;
 end ee_core;
 /
