@@ -1,0 +1,122 @@
+# ee-api, the REST service and the pages of the book of income and expenses, in k3s, beside the bank and the mini
+# market (docs/ODIGIES.md §2γ):
+#   Namespace ee
+#   ee-api (2 replicas)      the database: EEPDB on Data Guard (ee_rw: whichever is the primary), user EE, its password
+#                            from the Secret ee-db (k3s/deploy.sh asks it: never in a file of the repo); the logins:
+#                            the passwords checked by bk-api (the users of the bank), the sessions in the database (any
+#                            replica answers any token); the links: one replica runs them at a time (ee_link.take)
+#   Service ee-api           outside: the port 8600 of every node (ServiceLB of k3s): http://192.168.178.211:8600/
+#   PodDisruptionBudget      a node drained: one replica up all the time
+# @TAG@ and @DB_URL@: k3s/deploy.sh.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ee
+  labels:
+    app.kubernetes.io/part-of: esoda-exoda
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ee-api
+  namespace: ee
+  labels:
+    app: ee-api
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app: ee-api
+  template:
+    metadata:
+      labels:
+        app: ee-api
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        # the Secrets readable by the user ee of the image (not root): their group
+        fsGroup: 2000
+      containers:
+        - name: ee-api
+          image: localhost/ee/ee-api:@TAG@
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EE_API_BIND
+              value: "0.0.0.0"
+            - name: EE_API_PORT
+              value: "8095"
+            - name: EE_DB_URL
+              value: "@DB_URL@"
+            - name: EE_DB_USER
+              value: "ee"
+            - name: EE_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ee-db
+                  key: password
+            # no wallet here (the one of the domain is on forms1): the user and its password above
+            - name: EE_TNS_ADMIN
+              value: ""
+            # the bank, that checks the passwords of the users (bk-api, in the same cluster)
+            - name: EE_BANK_URL
+              value: "http://bk-api.bank.svc.cluster.local"
+            # the links (link.properties, and link.key beside it: the Secret ee-link; without it they do not run)
+            - name: EE_LINK_FILE
+              value: /etc/ee-link/link.properties
+          ports:
+            - containerPort: 8095
+          resources:
+            requests:
+              cpu: 25m
+              memory: 192Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: link
+              mountPath: /etc/ee-link
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8095
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8095
+            initialDelaySeconds: 40
+            periodSeconds: 30
+      volumes:
+        - name: link
+          secret:
+            secretName: ee-link
+            optional: true
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ee-api
+  namespace: ee
+spec:
+  # ServiceLB of k3s: the port 8600 on every node (http://192.168.178.211:8600, .212, .213)
+  type: LoadBalancer
+  selector:
+    app: ee-api
+  ports:
+    - name: http
+      port: 8600
+      targetPort: 8095
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ee-api
+  namespace: ee
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: ee-api
