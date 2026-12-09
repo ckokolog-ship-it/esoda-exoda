@@ -134,6 +134,38 @@ mm.password=enc:...
 - Οι χρήστες `ee_link` του bank και του mini-market χρειάζονται μόνο ανάγνωση. Στο mini-market θέλει το δικαίωμα `REP_VAT`.
 - Η εγκατάσταση στο lab, με ένα script που τα φτιάχνει όλα αυτά χωρίς να δει κανείς κωδικό, είναι η φάση 4.
 
+## 2γ. Στο lab (k3s)
+
+Το ee-api τρέχει στο k3s, δίπλα στο bank και στο mini-market:
+
+| | |
+|---|---|
+| Οι σελίδες | **http://192.168.178.211:8600/** (και .212, .213· στο DR: http://192.168.182.211:8600/) |
+| Namespace | `ee`: 2 replicas, `Service` LoadBalancer στη θύρα 8600 |
+| Η βάση | EEPDB, υπηρεσία `ee_rw` του Data Guard (όποιο είναι primary), χρήστης EE |
+| Ο κωδικός του EE | Secret `ee-db`· τον ζητά το `deploy.sh` την πρώτη φορά (ποτέ σε αρχείο) |
+| Οι κωδικοί των χρηστών | Το bk-api του ίδιου cluster (`http://bk-api.bank.svc.cluster.local`) |
+| Οι συνδέσεις | Secret `ee-link` (`link.properties` και `link.key`)· χωρίς αυτό δεν τρέχουν |
+
+Το βάζει και το ενημερώνει το `lab_update` του bank (στο forms1):
+
+```bash
+lab_update ee          # ό,τι άλλαξε: η βάση (INSTALL.sql στο EE_DB), το image, το deploy
+lab_update --force ee  # ξανά, ακόμα κι αν δεν άλλαξε τίποτα
+```
+
+Την πρώτη φορά, στο deploy του k3s1, ζητά τον κωδικό του χρήστη EE της βάσης (δύο φορές).
+
+Με το χέρι, ή για τις συνδέσεις (στο forms1, ως chris):
+
+```bash
+sudo ~oracle/esoda-exoda/k3s/ship.sh --link    # χτίζει, στέλνει το image στους κόμβους, και το link.properties
+ssh -t 192.168.178.211 sudo ~/ee-k3s/deploy.sh <tag>
+ssh -t 192.168.178.211 sudo ~/ee-k3s/deploy.sh --status
+```
+
+Ο πρώτος ADMIN μπαίνει μία φορά στη βάση (βλ. §2α): `exec ee_auth.set_user('<χρήστης του bank>','<όνομα>','ADMIN'); commit;`.
+
 ## 3. Οι κατηγορίες
 
 Κάθε κατηγορία είναι **έσοδο** (`I`) ή **έξοδο** (`E`). Μια εγγραφή παίρνει το είδος της από την κατηγορία της, και η βάση δεν δέχεται έξοδο σε κατηγορία εσόδων.
