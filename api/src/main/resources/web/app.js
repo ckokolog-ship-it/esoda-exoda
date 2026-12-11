@@ -570,7 +570,7 @@ async function moveLink(box, m, done) {
 
 // -- the links: what comes from the other systems --------------------------------------------------------------
 
-const LINKS = { MM: 'Ζ του mini-market', PY: 'Μισθοδοσία', BK: 'Κινήσεις τράπεζας' };
+const LINKS = { MM: 'Ζ του mini-market', PY: 'Μισθοδοσία', BK: 'Κινήσεις τράπεζας', RV: 'Εισπράξεις ραντεβού' };
 
 async function linksPage(params, live) {
   const L = await getLists();
@@ -593,6 +593,7 @@ async function linksPage(params, live) {
     const cg = catSel('LINK_CAT_PY_GROSS', 'E');
     const ce = catSel('LINK_CAT_PY_EFKA', 'E');
     const cf = catSel('LINK_CAT_BANK_FEE', 'E');
+    const cr = catSel('LINK_CAT_RV', 'I');
     const iban = el('input', { name: 'iban', class: 'w20', required: true, placeholder: 'GR..' });
     const aname = el('input', { name: 'name', class: 'w14', required: true });
     const run = async (code) => {
@@ -608,6 +609,7 @@ async function linksPage(params, live) {
       el('section', { class: 'panel' }, el('h2', {}, 'Από πού'),
         el('p', {}, 'Τράπεζα (μισθοδοσία, κινήσεις): ', st.where.bank ? el('b', {}, st.where.bank) : el('span', { class: 'neg' }, 'δεν έχει ρυθμιστεί')),
         el('p', {}, 'Mini-market (Ζ): ', st.where.mm ? el('b', {}, st.where.mm) : el('span', { class: 'neg' }, 'δεν έχει ρυθμιστεί')),
+        el('p', {}, 'Ραντεβού (εισπράξεις): ', st.where.rv ? el('b', {}, st.where.rv) : el('span', { class: 'neg' }, 'δεν έχει ρυθμιστεί')),
         el('p', { class: 'muted' }, (st.where.minutes > 0 ? `Τρέχουν μόνες τους κάθε ${st.where.minutes} λεπτά. ` : 'Τρέχουν μόνο από εδώ. ')
           + `Φέρνουν από ${day(st.link_from)} και μετά (ή από μία εβδομάδα πριν από την τελευταία επιτυχία).`)),
       el('section', { class: 'panel' }, el('h2', {}, 'Τελευταίες εκτελέσεις'),
@@ -622,12 +624,12 @@ async function linksPage(params, live) {
         onsubmit: (ev) => {
           ev.preventDefault();
           save({ LINK_FROM: fromD.value || null, PY_EMPLOYER: employer.value || null, LINK_CAT_Z: cz.value, LINK_CAT_PY_GROSS: cg.value,
-            LINK_CAT_PY_EFKA: ce.value, LINK_CAT_BANK_FEE: cf.value }, 'Αποθηκεύτηκε');
+            LINK_CAT_PY_EFKA: ce.value, LINK_CAT_BANK_FEE: cf.value, LINK_CAT_RV: cr.value }, 'Αποθηκεύτηκε');
         },
       }, el('h2', {}, 'Ρυθμίσεις'),
       el('div', { class: 'row' }, el('label', {}, 'Από', fromD), el('label', {}, 'Εργοδότης στη μισθοδοσία (αριθμός)', employer)),
       el('div', { class: 'row' }, el('label', {}, 'Ζ: κατηγορία', cz), el('label', {}, 'Μικτά μισθοδοσίας', cg),
-        el('label', {}, 'Εισφορές εργοδότη', ce), el('label', {}, 'Προμήθειες τράπεζας', cf)),
+        el('label', {}, 'Εισφορές εργοδότη', ce), el('label', {}, 'Προμήθειες τράπεζας', cf), el('label', {}, 'Εισπράξεις ραντεβού', cr)),
       el('p', { class: 'row' }, el('button', { class: 'primary', type: 'submit' }, 'Αποθήκευση'))),
       el('section', { class: 'panel' }, el('h2', {}, 'Λογαριασμοί της επιχείρησης'),
         st.accounts.length ? table([['IBAN'], ['Όνομα'], ['Στην τράπεζα', 'hide-phone'], ['Περιμένουν', 'num'], ['Ενεργός'], ['']],
