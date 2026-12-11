@@ -5,16 +5,19 @@
 #     of the bank is read only by a MANAGER);
 #   - in the database of the mini market (MM_DB) its user ee_link with only the role EE_LINK: the screen REP_VAT,
 #     reading (the closed Z with their VAT);
+#   - in the database of the appointments (RV_DB), if there: the user of the bank ee_link let in as VIEW (the diary
+#     and the payments, no phone, no AMKA, no files): its payments of the visits, with the password of the bank;
 # each with a random password that no one sees or types; writes /etc/ee-api/link.properties (where ee-api finds them,
 # the passwords sealed) and its key /etc/ee-api/link.key, only root reads them; asks the bank and the mini market
 # whether they let ee_link in. Then to k3s and the DR site: lab_update --force ee (it takes link.properties when new).
+# Without the appointments (no RV_DB, or not installed): the rest done, said so; again later for them.
 #
 #   sudo ./api/ee_link.sh
-#   sudo ./api/ee_link.sh --bank-alias BK_DB --mm-alias MM_DB --user ee_link
-#   sudo ./api/ee_link.sh --check-bank http://192.168.178.211 --check-mm http://192.168.178.211:8300
+#   sudo ./api/ee_link.sh --bank-alias BK_DB --mm-alias MM_DB --rv-alias RV_DB --user ee_link
+#   sudo ./api/ee_link.sh --check-bank http://192.168.178.211 --check-mm http://192.168.178.211:8300 --check-rv http://192.168.178.211:8700
 #
 # The addresses in link.properties are those inside k3s (bk-api and mm-api of the same cluster: on the DR site its
-# own); --bank-url, --mm-url to change them. The passwords: in link.properties only sealed ("enc:...", AES-256-GCM, the
+# own); --bank-url, --mm-url, --rv-url to change them. The passwords: in link.properties only sealed ("enc:...", AES-256-GCM, the
 # key apart) and, as hashes, in the two databases; never on a command line, never printed. link.properties and
 # link.key never in git. docs/ODIGIES.md §2β.
 set -uo pipefail
@@ -22,11 +25,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 BANK_ALIAS=BK_DB
 MM_ALIAS=MM_DB
+RV_ALIAS=RV_DB
 LINK=ee_link
 BANK_URL=http://bk-api.bank.svc.cluster.local
 MM_URL=http://mm-api.mm.svc.cluster.local:8300
+RV_URL=http://rv-api.rv.svc.cluster.local:8700
 CHECK_BANK=http://192.168.178.211
 CHECK_MM=http://192.168.178.211:8300
+CHECK_RV=http://192.168.178.211:8700
 OWNER=${EE_OWNER:-oracle}
 FILE=${EE_LINK_FILE:-/etc/ee-api/link.properties}
 KEY=${EE_LINK_KEY:-/etc/ee-api/link.key}
@@ -34,12 +40,15 @@ while [ $# -gt 0 ]; do
   case $1 in
     --bank-alias) BANK_ALIAS=${2:?--bank-alias <of the wallet>}; shift ;;
     --mm-alias) MM_ALIAS=${2:?--mm-alias <of the wallet>}; shift ;;
+    --rv-alias) RV_ALIAS=${2:?--rv-alias <of the wallet>}; shift ;;
     --user) LINK=${2:?--user <name>}; shift ;;
     --bank-url) BANK_URL=${2:?--bank-url <bk-api for ee-api>}; shift ;;
     --mm-url) MM_URL=${2:?--mm-url <mm-api for ee-api>}; shift ;;
+    --rv-url) RV_URL=${2:?--rv-url <rv-api for ee-api>}; shift ;;
     --check-bank) CHECK_BANK=${2:?--check-bank <bk-api from here>}; shift ;;
     --check-mm) CHECK_MM=${2:?--check-mm <mm-api from here>}; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --check-rv) CHECK_RV=${2:?--check-rv <rv-api from here>}; shift ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "== unknown: $1 (--help)"; exit 2 ;;
   esac
   shift
@@ -47,8 +56,9 @@ done
 die() { echo "== $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || [ -n "${EE_LINK_SQLPLUS:-}" ] || die "as root: sudo $0 $*"
 [[ $LINK =~ ^[a-z][a-z0-9._-]{2,29}$ ]] || die "--user: 3 to 30 small letters, digits, . _ -, from a letter"
-[[ $BANK_ALIAS =~ ^[A-Za-z0-9_.]+$ && $MM_ALIAS =~ ^[A-Za-z0-9_.]+$ ]] || die "an alias: letters, digits, _ ."
-BANK_URL=${BANK_URL%/}; MM_URL=${MM_URL%/}; CHECK_BANK=${CHECK_BANK%/}; CHECK_MM=${CHECK_MM%/}
+[[ $BANK_ALIAS =~ ^[A-Za-z0-9_.]+$ && $MM_ALIAS =~ ^[A-Za-z0-9_.]+$ && $RV_ALIAS =~ ^[A-Za-z0-9_.]+$ ]] || die "an alias: letters, digits, _ ."
+BANK_URL=${BANK_URL%/}; MM_URL=${MM_URL%/}; RV_URL=${RV_URL%/}
+CHECK_BANK=${CHECK_BANK%/}; CHECK_MM=${CHECK_MM%/}; CHECK_RV=${CHECK_RV%/}
 
 # sqlplus to an alias of the wallet of the domain, as oracle (no password); the tests: EE_LINK_SQLPLUS <alias>
 sql_at() {
@@ -136,6 +146,26 @@ exit
 EOF
 ) || { echo "$out" | said; die "the mini market: not done (the alias $MM_ALIAS in the wallet of the domain?)"; }
 
+echo "== the appointments (/@$RV_ALIAS): the user of the bank $LINK let in, VIEW (the payments of the visits)"
+RV_LINE=
+if out=$(sql_at "$RV_ALIAS" 2>&1 <<EOF
+whenever sqlerror exit failure
+set feedback off heading off pagesize 0 verify off
+begin
+  rv_auth.set_user('$LINK', 'Σύνδεση του βιβλίου εσόδων-εξόδων', 'VIEW', 'Y');
+  commit;
+end;
+/
+exit
+EOF
+); then
+  RV_LINE="rv.url=$RV_URL"
+else
+  echo "$out" | said
+  echo "   [!] the appointments: not done (the alias $RV_ALIAS in the wallet? ranteuou installed?) -- the rest goes on;"
+  echo "       again later, when they are there"
+fi
+
 echo "== $FILE (only root reads it; the passwords sealed)"
 mkdir -p "$(dirname "$FILE")" || die "no $(dirname "$FILE")"
 chmod 700 "$(dirname "$FILE")"
@@ -143,6 +173,8 @@ TMP=$(mktemp "$(dirname "$FILE")/.link.XXXXXX") || die "mktemp"
 trap 'rm -f "$TMP"' EXIT
 printf '# the links of the book of income and expenses (api/ee_link.sh, %s)\nbank.url=%s\nbank.user=%s\nbank.password=%s\nmm.url=%s\nmm.user=%s\nmm.password=%s\n' \
   "$(date '+%F %T')" "$BANK_URL" "$LINK" "$S_BANK" "$MM_URL" "$LINK" "$S_MM" > "$TMP"
+# (the appointments: the user and the password of the bank)
+[ -z "$RV_LINE" ] || printf '%s\n' "$RV_LINE" >> "$TMP"
 chmod 600 "$TMP"
 mv -f "$TMP" "$FILE" || die "$FILE not written"
 restorecon "$FILE" 2>/dev/null || true
@@ -164,5 +196,6 @@ let_in() {
 echo "== do they let $LINK in"
 let_in bank "$CHECK_BANK" "$PW_BANK"
 let_in "mini market" "$CHECK_MM" "$PW_MM"
+[ -z "$RV_LINE" ] || let_in appointments "$CHECK_RV" "$PW_BANK"
 echo "== done. To k3s and the DR site: lab_update --force ee"
 echo "   In the pages (http://192.168.178.211:8600/, ADMIN): Συνδέσεις -- the employer of the payroll, the accounts (IBAN)"

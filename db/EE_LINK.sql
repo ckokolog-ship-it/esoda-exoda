@@ -6,15 +6,17 @@
 --   BK  the bank: the moves of the accounts of the business (EE_BANK_ACCOUNT). Not entries by themselves (the
 --       money of a Z or of the salaries would be counted twice): each waits to be matched -- made an entry,
 --       linked to an entry there is, or set aside (not for the book). Its fees only: entries by themselves.
+--   RV  the appointments (ranteuou): each payment of a visit, an income (no VAT: medical care), a receipt of
+--       services (ΑΠΥ); cancelled there, its entry cancelled here
 --
--- Each thing once: its source (MM:Z:<register>-<z_no>:<rate>, PY:<run>:GROSS, BK:<move>:<n>): sent again, nothing
+-- Each thing once: its source (MM:Z:<register>-<z_no>:<rate>, PY:<run>:GROSS, BK:<move>:<n>, RV:PAY:<payment>): sent again, nothing
 -- new. A month closed: what falls in it is not written (the error kept, shown in the page of the links).
 -- The settings (EE_SETTING): LINK_FROM (nothing before this day), PY_EMPLOYER (the id of the employer in the
--- payroll), LINK_CAT_Z, LINK_CAT_PY_GROSS, LINK_CAT_PY_EFKA, LINK_CAT_BANK_FEE (the categories).
+-- payroll), LINK_CAT_Z, LINK_CAT_PY_GROSS, LINK_CAT_PY_EFKA, LINK_CAT_BANK_FEE, LINK_CAT_RV (the categories).
 -- Errors EE-13x.
 
 create table if not exists ee_link_run (
-  code        varchar2(2)    constraint ee_link_run_pk primary key constraint ee_link_run_code_ck check (code in ('MM', 'PY', 'BK')),
+  code        varchar2(2)    constraint ee_link_run_pk primary key constraint ee_link_run_code_ck check (code in ('MM', 'PY', 'BK', 'RV')),
   running_since date,                       -- taken by an ee-api now (two of them: one runs)
   last_run    date,
   last_ok     date,                         -- the last run that ended without error
@@ -59,7 +61,21 @@ create table if not exists ee_bank_move (
 create index if not exists ee_bank_move_status_ix on ee_bank_move (status, book_date);
 create index if not exists ee_bank_move_entry_ix on ee_bank_move (entry_id);
 
-merge into ee_link_run t using (select 'MM' code from dual union all select 'PY' from dual union all select 'BK' from dual) s
+-- the link RV (the appointments) on a database of before it
+declare
+  n number;
+begin
+  select count(*) into n from user_constraints
+  where table_name = 'EE_LINK_RUN' and constraint_name = 'EE_LINK_RUN_CODE_CK' and search_condition_vc like '%RV%';
+  if n = 0 then
+    execute immediate 'alter table ee_link_run drop constraint ee_link_run_code_ck';
+    execute immediate q'[alter table ee_link_run add constraint ee_link_run_code_ck check (code in ('MM', 'PY', 'BK', 'RV'))]';
+  end if;
+end;
+/
+
+merge into ee_link_run t using (select 'MM' code from dual union all select 'PY' from dual union all select 'BK' from dual
+                                union all select 'RV' from dual) s
 on (t.code = s.code) when not matched then insert (code) values (s.code);
 
 -- the categories of the links: those of the base, by name, if not set
@@ -67,7 +83,8 @@ merge into ee_setting t using (
   select 'LINK_CAT_Z' name, (select to_char(id) from ee_category where kind = 'I' and name = 'Πωλήσεις εμπορευμάτων') value from dual union all
   select 'LINK_CAT_PY_GROSS', (select to_char(id) from ee_category where kind = 'E' and name = 'Αμοιβές προσωπικού') from dual union all
   select 'LINK_CAT_PY_EFKA', (select to_char(id) from ee_category where kind = 'E' and name = 'Εισφορές εργοδότη') from dual union all
-  select 'LINK_CAT_BANK_FEE', (select to_char(id) from ee_category where kind = 'E' and name = 'Προμήθειες και έξοδα τράπεζας') from dual
+  select 'LINK_CAT_BANK_FEE', (select to_char(id) from ee_category where kind = 'E' and name = 'Προμήθειες και έξοδα τράπεζας') from dual union all
+  select 'LINK_CAT_RV', (select to_char(id) from ee_category where kind = 'I' and name = 'Παροχή υπηρεσιών') from dual
 ) s on (t.name = s.name)
 when not matched then insert (name, value) values (s.name, s.value);
 commit;
@@ -86,6 +103,10 @@ create or replace package ee_link as
   -- a Z of the mini market, one rate of it: an income (its entry; the one there is, sent again)
   function add_z(p_source varchar2, p_day date, p_z_no number, p_register varchar2, p_rate number, p_net number,
                  p_vat number, p_cash number, p_card number) return number;
+  -- a payment of a visit (the appointments): an income without VAT, a receipt of services (ΑΠΥ), paid as there
+  -- (CASH, CARD); its id. Cancelled there: its entry cancelled (1), or nothing to cancel (0)
+  function add_visit(p_payment_id number, p_day date, p_amount number, p_method varchar2, p_descr varchar2) return number;
+  function cancel_visit(p_payment_id number, p_reason varchar2) return number;
   -- a paid run of the payroll: its gross and the contributions of the employer, two expenses (0: none)
   procedure add_payroll(p_run_id number, p_year number, p_month number, p_gross number, p_efka number,
                         p_descr varchar2 default null);
@@ -140,8 +161,8 @@ create or replace package body ee_link as
       if p_value is not null and not regexp_like(p_value, '^[0-9]{1,18}$') then
         fail(33, 'PY_EMPLOYER: ο αριθμός του εργοδότη στη μισθοδοσία');
       end if;
-    elsif p_name in ('LINK_CAT_Z', 'LINK_CAT_PY_GROSS', 'LINK_CAT_PY_EFKA', 'LINK_CAT_BANK_FEE') then
-      v_kind := case p_name when 'LINK_CAT_Z' then 'I' else 'E' end;
+    elsif p_name in ('LINK_CAT_Z', 'LINK_CAT_PY_GROSS', 'LINK_CAT_PY_EFKA', 'LINK_CAT_BANK_FEE', 'LINK_CAT_RV') then
+      v_kind := case when p_name in ('LINK_CAT_Z', 'LINK_CAT_RV') then 'I' else 'E' end;
       begin
         v_n := to_number(p_value);
         select count(*) into v_n from ee_category where id = v_n and kind = v_kind and active = 'Y';
@@ -219,6 +240,27 @@ create or replace package body ee_link as
     return ee_core.add_entry(category('LINK_CAT_Z'), p_day, p_net, vat_code(p_rate), p_vat, 'Ζ', to_char(p_z_no),
                              null, substr('Ζ ' || p_z_no || ' - ' || p_register, 1, 200),
                              case when nvl(p_card, 0) > nvl(p_cash, 0) then 'CARD' else 'CASH' end, v_source);
+  end;
+
+  function add_visit(p_payment_id number, p_day date, p_amount number, p_method varchar2, p_descr varchar2) return number is
+  begin
+    if p_payment_id is null or nvl(p_amount, 0) <= 0 then
+      fail(31, 'λάθος είσπραξη ραντεβού: ' || p_payment_id);
+    end if;
+    return ee_core.add_entry(category('LINK_CAT_RV'), p_day, p_amount, vat_code(0), 0, 'ΑΠΥ', to_char(p_payment_id),
+                             null, substr(nvl(p_descr, 'Επίσκεψη'), 1, 200),
+                             case when upper(p_method) = 'CARD' then 'CARD' else 'CASH' end, 'RV:PAY:' || p_payment_id);
+  end;
+
+  function cancel_visit(p_payment_id number, p_reason varchar2) return number is
+    v number;
+  begin
+    select max(id) into v from ee_entry where source = 'RV:PAY:' || p_payment_id and status = 'A';
+    if v is null then
+      return 0;
+    end if;
+    ee_core.cancel_entry(v, substr('Ακυρώθηκε στα ραντεβού: ' || nvl(trim(p_reason), '-'), 1, 200));
+    return 1;
   end;
 
   procedure add_payroll(p_run_id number, p_year number, p_month number, p_gross number, p_efka number,

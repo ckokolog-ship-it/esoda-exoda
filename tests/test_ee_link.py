@@ -31,6 +31,9 @@ def test_the_users_and_their_rights():
     assert t.index("drop_user_role") < t.index("add_user_role")
     # through the wallet: no password of the databases anywhere
     assert 'sqlplus -s -L /@$1' in t and 'BK_DB' in t and 'MM_DB' in t
+    # the appointments: the same user of the bank, only VIEW; without them the rest goes on
+    assert "rv_auth.set_user('$LINK', 'Σύνδεση του βιβλίου εσόδων-εξόδων', 'VIEW', 'Y')" in t and 'RV_DB' in t
+    assert '[ -z "$RV_LINE" ] || printf' in t and 'let_in appointments "$CHECK_RV" "$PW_BANK"' in t
 
 
 def test_the_passwords_never_shown():

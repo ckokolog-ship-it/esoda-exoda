@@ -1,6 +1,7 @@
 """test_link_api.py -- the links of ee-api (Link.java) with a little bank and a little mini market of their own
 (fake_bank.py): the Z an income for each rate, a paid run of the payroll two expenses, the moves of an account
-waiting to be matched (a fee an entry by itself), each once; the page of the links for an ADMIN only.
+waiting to be matched (a fee an entry by itself), the payment of a visit an income (cancelled there: here too),
+each once; the page of the links for an ADMIN only.
 
     EE_DSN=ee/<password>@localhost:1521/FREEPDB1 python3 -m pytest -q tests
 
@@ -36,13 +37,15 @@ def env():
     c.commit()
     bank = FakeBank(dict(PW, ee_link='pw-bank'), locked={'tst_lock'})
     mm = FakeBank({'ee_link': 'pw-mm'})
+    rv = FakeBank({'ee_link': 'pw-bank'})              # (the appointments let in the users of the bank)
     user, rest = test_api.DSN.split('/', 1)
     pw, where = rest.rsplit('@', 1)
     port = free_port()
     e = dict(os.environ, EE_API_PORT=str(port), EE_API_BIND='127.0.0.1', EE_DB_URL='jdbc:oracle:thin:@//' + where,
              EE_DB_USER=user, EE_DB_PASSWORD=pw, EE_BANK_URL=bank.url, EE_LINK_FILE='/nonexistent',
              EE_LINK_BANK_USER='ee_link', EE_LINK_BANK_PASSWORD='pw-bank',
-             EE_LINK_MM_URL=mm.url, EE_LINK_MM_USER='ee_link', EE_LINK_MM_PASSWORD='pw-mm', EE_LINK_MINUTES='0')
+             EE_LINK_MM_URL=mm.url, EE_LINK_MM_USER='ee_link', EE_LINK_MM_PASSWORD='pw-mm', EE_LINK_RV_URL=rv.url,
+             EE_LINK_MINUTES='0')
     proc = subprocess.Popen(['java', '-jar', test_api.JAR], env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     base = 'http://127.0.0.1:%d' % port
     for _ in range(120):
@@ -54,11 +57,12 @@ def env():
     else:
         proc.kill()
         pytest.fail('ee-api did not start: ' + proc.stdout.read().decode(errors='replace')[-2000:])
-    yield {'base': base, 'bank': bank, 'mm': mm, 'db': c}
+    yield {'base': base, 'bank': bank, 'mm': mm, 'rv': rv, 'db': c}
     proc.terminate()
     out = proc.communicate(timeout=10)[0].decode(errors='replace')
     bank.close()
     mm.close()
+    rv.close()
     assert 'pw-bank' not in out and 'pw-mm' not in out                   # never a password in its log
     cur.execute("update ee_period set closed = 'N' where year = :y", y=Y)
     cur.execute("delete from ee_bank_move where account_id in (select id from ee_bank_account where iban = :i)", i=IBAN)
@@ -106,6 +110,9 @@ def test_the_links(env):
                                        [{'item_code': 200, 'amount': 900}, {'item_code': 320, 'amount': 198.36}]]},
                         {'id': N + 1, 'employer_id': 7, 'year': Y, 'month': 4, 'status': 'C', 'employees': []}]
     env['bank'].accounts = [{'id': 501, 'iban': IBAN}]
+    env['rv'].payments = [{'id': N, 'appt_id': 1, 'amount': 40.5, 'method': 'CARD', 'paid_at': '%d-03-09T10:20' % Y,
+                           'paid_on': '%d-03-09' % Y, 'status': 'P', 'cancelled_at': None, 'cancel_reason': None,
+                           'service_name': 'Επίσκεψη', 'resource_name': 'Ιατρός (lab)'}]
     env['bank'].statements = {501: [
         {'entry_id': N, 'kind': 'FEE', 'op': 'FEE', 'book_date': '%d-03-06' % Y, 'descr': 'Προμήθεια', 'debit': 2.5, 'credit': 0},
         {'entry_id': N + 1, 'kind': 'OUT', 'op': 'OUT', 'book_date': '%d-03-07' % Y, 'descr': 'Ενοίκιο', 'debit': 620, 'credit': 0},
@@ -113,7 +120,7 @@ def test_the_links(env):
     s, r = call(env, 'link/run', {}, adm)
     assert s == 200, r
     ran = {x['code']: x for x in r['ran']}
-    assert (ran['MM']['added'], ran['PY']['added'], ran['BK']['added']) == (2, 1, 3), ran
+    assert (ran['MM']['added'], ran['PY']['added'], ran['BK']['added'], ran['RV']['added']) == (2, 1, 3, 1), ran
     assert all(x['failed'] == 0 and x['error'] is None for x in ran.values())
     assert [a for a in r['accounts'] if a['iban'] == IBAN][0]['bank_id'] == 501
     assert entries(env, 'MM:Z:1-%d:%%' % N) == [
@@ -122,10 +129,12 @@ def test_the_links(env):
     assert [(x[0], x[2], x[5].day) for x in entries(env, 'PY:%d:%%' % N)] == [
         ('PY:%d:EFKA' % N, 528.96, 31), ('PY:%d:GROSS' % N, 2400, 31)]
     assert entries(env, 'PY:%d:%%' % (N + 1)) == []                     # not paid: not yet
+    assert entries(env, 'RV:PAY:%d' % N) == [('RV:PAY:%d' % N, 'I', 40.5, 0, 'ΑΠΥ', day('%d-03-09' % Y), 'CARD')]
+    assert 't-ee_link' in env['rv'].logouts
     # again: nothing new; its token expired at the bank: logged in again
     env['bank'].expire()
     s, r = call(env, 'link/run', {}, adm)
-    assert [(x['code'], x['added'], x['failed']) for x in r['ran']] == [('MM', 0, 0), ('PY', 0, 0), ('BK', 0, 0)]
+    assert [(x['code'], x['added'], x['failed']) for x in r['ran']] == [('MM', 0, 0), ('PY', 0, 0), ('BK', 0, 0), ('RV', 0, 0)]
     assert env['bank'].logins.count('ee_link') >= 3 and 't-ee_link' in env['bank'].logouts
 
     # the moves: the fee an entry by itself; the rent an expense from the page; the deposit not for the book
@@ -148,6 +157,26 @@ def test_the_links(env):
     assert s == 400 and r['error'] == 'EE-132'                           # its entry first cancelled
     s, moves = call(env, 'bank/moves?from=%d-01-01&to=%d-12-31' % (Y, Y), token=vw)
     assert [m for m in moves if m['iban'] == IBAN] == []                 # nothing of it waits
+
+
+def test_a_payment_cancelled_at_the_appointments(env):
+    # cancelled there: its entry cancelled here (once); one cancelled before it came: nothing
+    adm = login(env, 'tst_adm')
+    rv = env['rv']
+    rv.payments = [dict(rv.payments[0], status='C', cancelled_at='%d-03-10T09:00' % Y, cancel_reason='λάθος ποσό'),
+                   {'id': N + 1, 'appt_id': 2, 'amount': 30, 'method': 'CASH', 'paid_on': '%d-03-10' % Y, 'status': 'C',
+                    'cancelled_at': '%d-03-10T09:05' % Y, 'cancel_reason': 'δοκιμή', 'service_name': 'x', 'resource_name': 'y'},
+                   {'id': N + 2, 'appt_id': 1, 'amount': 35, 'method': 'CASH', 'paid_on': '%d-03-10' % Y, 'status': 'P',
+                    'cancelled_at': None, 'cancel_reason': None, 'service_name': 'Επίσκεψη', 'resource_name': 'Ιατρός (lab)'}]
+    s, r = call(env, 'link/run', {'code': 'RV'}, adm)
+    assert s == 200 and (r['ran'][0]['added'], r['ran'][0]['failed']) == (2, 0), r['ran']
+    assert entries(env, 'RV:PAY:%d' % N) == [] and entries(env, 'RV:PAY:%d' % (N + 1)) == []
+    assert [x[2] for x in entries(env, 'RV:PAY:%d' % (N + 2))] == [35]
+    cur = env['db'].cursor()
+    cur.execute("select status, cancel_reason from ee_entry where source = :s", s='RV:PAY:%d' % N)
+    assert cur.fetchone() == ('X', 'Ακυρώθηκε στα ραντεβού: λάθος ποσό')
+    s, r = call(env, 'link/run', {'code': 'RV'}, adm)
+    assert (r['ran'][0]['added'], r['ran'][0]['failed']) == (0, 0)
 
 
 def test_a_closed_month_an_error_of_the_run(env):

@@ -40,7 +40,7 @@ import java.util.Map;
  *   GET  /api/categories                 POST /api/categories {kind, name, vat_code, e3_code}   POST /api/categories/{id}
  *   GET  /api/users                      POST /api/users {username, full_name, role, active}
  *   GET  /api/link                       the links (Link): their runs, settings, accounts at the bank   (ADMIN)
- *   POST /api/link/run {code}            a link now (MM, PY, BK; none: all)                              (ADMIN)
+ *   POST /api/link/run {code}            a link now (MM, PY, BK, RV; none: all)                          (ADMIN)
  *   POST /api/link/settings {name: value, ...}    POST /api/link/accounts {id, iban, name, active}       (ADMIN)
  *   GET  /api/bank/moves?status (N, E, X, A, ALL)&from&to     the moves of the bank, to be matched
  *   POST /api/bank/moves/{id}/entry {category_id, vat_code, doc_type, doc_no, partner_id, descr}   (EDIT)
@@ -308,7 +308,7 @@ final class Api {
                 select code, to_char(running_since, 'YYYY-MM-DD"T"HH24:MI') running_since,
                        to_char(last_run, 'YYYY-MM-DD"T"HH24:MI') last_run, to_char(last_ok, 'YYYY-MM-DD"T"HH24:MI') last_ok,
                        last_added, last_failed, last_error
-                from ee_link_run order by decode(code, 'MM', 1, 'PY', 2, 3)"""));
+                from ee_link_run order by decode(code, 'MM', 1, 'PY', 2, 'BK', 3, 4)"""));
         Map<String, Object> st = new LinkedHashMap<>();
         for (Map<String, Object> x : Db.rows(c, "select name, value from ee_setting where name like 'LINK\\_%' escape '\\' or name = 'PY_EMPLOYER'")) {
             st.put(String.valueOf(x.get("name")), x.get("value"));
@@ -427,7 +427,7 @@ final class Api {
                         }
                     }
                     if (runs.isEmpty()) {
-                        throw new Http.Fail(400, "bad_code", "code: MM, PY, BK");
+                        throw new Http.Fail(400, "bad_code", "code: MM, PY, BK, RV");
                     }
                     Map<String, Object> r = linkState(c);
                     r.put("ran", runs);

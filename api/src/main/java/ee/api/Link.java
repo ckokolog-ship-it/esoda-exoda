@@ -29,25 +29,29 @@ import java.util.concurrent.TimeUnit;
  *   MM  the mini market (mm-api /api/reports/z): the closed Z, each rate an income
  *   PY  the payroll of the bank (bk-api /api/payroll/runs): the paid runs of PY_EMPLOYER, gross and contributions
  *   BK  the bank (bk-api /api/accounts/{id}/statement): the moves of the accounts of the business, to be matched
+ *   RV  the appointments (rv-api /api/payments): each payment of a visit an income; cancelled there, here too
  * </pre>
  *
  * Each every EE_LINK_MINUTES (15; 0: only from the page), from the day of its last good run less 7 days (first:
  * LINK_FROM). Two ee-api: one runs a link at a time (EE_LINK_RUN). Where the systems are, and their users: the
  * file EE_LINK_FILE (/etc/ee-api/link.properties: bank.url, bank.user, bank.password, mm.url, mm.user,
- * mm.password; a password sealed, "enc:...", its key apart: Seal), or the same as EE_LINK_BANK_URL ... The bank
- * of the logins (EE_BANK_URL) when bank.url is not given.
+ * mm.password, rv.url, rv.user, rv.password; a password sealed, "enc:...", its key apart: Seal), or the same as
+ * EE_LINK_BANK_URL ... The bank of the logins (EE_BANK_URL) when bank.url is not given. The appointments let in the
+ * users of the bank: rv.user and rv.password, when not given, those of the bank.
  */
 final class Link {
-    static final List<String> CODES = List.of("MM", "PY", "BK");
+    static final List<String> CODES = List.of("MM", "PY", "BK", "RV");
     private final Db db;
     private final Remote bank;
     private final Remote mm;
+    private final Remote rv;
     private final int minutes;
 
-    Link(Db db, Remote bank, Remote mm, int minutes) {
+    Link(Db db, Remote bank, Remote mm, Remote rv, int minutes) {
         this.db = db;
         this.bank = bank;
         this.mm = mm;
+        this.rv = rv;
         this.minutes = minutes;
     }
 
@@ -64,13 +68,17 @@ final class Link {
         Remote bank = new Remote("bank", value(p, f, "bank.url", Main.env("EE_BANK_URL", "")), value(p, f, "bank.user", ""),
                 value(p, f, "bank.password", ""));
         Remote mm = new Remote("mini-market", value(p, f, "mm.url", ""), value(p, f, "mm.user", ""), value(p, f, "mm.password", ""));
+        String bankUser = value(p, f, "bank.user", "");
+        String rvUser = value(p, f, "rv.user", "");
+        Remote rv = new Remote("appointments", value(p, f, "rv.url", ""), rvUser.isEmpty() ? bankUser : rvUser,
+                rvUser.isEmpty() ? value(p, f, "bank.password", "") : value(p, f, "rv.password", ""));
         int minutes;
         try {
             minutes = Integer.parseInt(Main.env("EE_LINK_MINUTES", "15"));
         } catch (NumberFormatException e) {
             minutes = 15;
         }
-        return new Link(db, bank, mm, minutes);
+        return new Link(db, bank, mm, rv, minutes);
     }
 
     /** a setting: its variable (EE_LINK_BANK_URL for bank.url), else the file; a password "enc:..." opened */
@@ -91,8 +99,9 @@ final class Link {
     void start() {
         System.out.println("== ee-api: the links -- bank " + (bank.configured() ? bank.where() : "not set")
                 + ", mini market " + (mm.configured() ? mm.where() : "not set")
+                + ", appointments " + (rv.configured() ? rv.where() : "not set")
                 + (minutes > 0 ? ", every " + minutes + " minutes" : ", only from the page"));
-        if (minutes <= 0 || !(bank.configured() || mm.configured())) {
+        if (minutes <= 0 || !(bank.configured() || mm.configured() || rv.configured())) {
             return;
         }
         ScheduledExecutorService s = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -116,6 +125,7 @@ final class Link {
         Map<String, Object> w = new LinkedHashMap<>();
         w.put("bank", bank.configured() ? bank.where() : null);
         w.put("mm", mm.configured() ? mm.where() : null);
+        w.put("rv", rv.configured() ? rv.where() : null);
         w.put("minutes", minutes);
         return w;
     }
@@ -124,7 +134,11 @@ final class Link {
     synchronized Map<String, Object> run(String code) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("code", code);
-        Remote r = "MM".equals(code) ? mm : bank;
+        Remote r = switch (code) {
+            case "MM" -> mm;
+            case "RV" -> rv;
+            default -> bank;
+        };
         if (!r.configured()) {
             out.put("skipped", "not_set");
             return out;
@@ -142,6 +156,7 @@ final class Link {
                 switch (code) {
                     case "MM" -> zs(c, from, n, err);
                     case "PY" -> payroll(c, from, n, err);
+                    case "RV" -> visits(c, from, n, err);
                     default -> moves(c, from, n, err);
                 }
             } catch (IOException | RuntimeException e) {
@@ -225,6 +240,51 @@ final class Link {
                         cs.setBigDecimal(8, money(v.get("vat")));
                         cs.setBigDecimal(9, money(z.get("cash")));
                         cs.setBigDecimal(10, money(z.get("card")));
+                        cs.execute();
+                    }
+                    return true;
+                });
+            }
+        }
+    }
+
+    // -- the appointments: the payments of the visits --------------------------------------------------------------
+
+    private void visits(Connection c, LocalDate from, int[] n, String[] err) throws IOException, InterruptedException, SQLException {
+        LocalDate end = LocalDate.now().plusDays(1);
+        if (end.isBefore(from.plusYears(1))) {
+            end = from.plusYears(1);
+        }
+        // (a year at a time: the service gives at most 800 days)
+        for (LocalDate a = from; !a.isAfter(end); a = a.plusYears(1)) {
+            LocalDate b = a.plusYears(1).minusDays(1);
+            for (Map<?, ?> p : rows(rv.get("/api/payments?from=" + a + "&to=" + (b.isAfter(end) ? end : b)))) {
+                long id = dec(p.get("id")).longValue();
+                if ("C".equals(p.get("status"))) {          // cancelled there: its entry here too (if it came)
+                    String why = p.get("cancel_reason") == null ? null : String.valueOf(p.get("cancel_reason"));
+                    write(c, n, err, k -> {
+                        try (CallableStatement cs = k.prepareCall("begin ? := ee_link.cancel_visit(?, ?); end;")) {
+                            cs.registerOutParameter(1, Types.NUMERIC);
+                            cs.setLong(2, id);
+                            cs.setString(3, why);
+                            cs.execute();
+                            return cs.getInt(1) == 1;
+                        }
+                    });
+                    continue;
+                }
+                String descr = "Επίσκεψη: " + p.get("service_name") + " - " + p.get("resource_name");
+                write(c, n, err, k -> {
+                    if (known(k, "RV:PAY:" + id)) {
+                        return false;
+                    }
+                    try (CallableStatement cs = k.prepareCall("begin ? := ee_link.add_visit(?, ?, ?, ?, ?); end;")) {
+                        cs.registerOutParameter(1, Types.NUMERIC);
+                        cs.setLong(2, id);
+                        cs.setDate(3, java.sql.Date.valueOf(day(p.get("paid_on"))));
+                        cs.setBigDecimal(4, money(p.get("amount")));
+                        cs.setString(5, String.valueOf(p.get("method")));
+                        cs.setString(6, descr);
                         cs.execute();
                     }
                     return true;

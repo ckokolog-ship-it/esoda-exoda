@@ -29,9 +29,27 @@ def row(cur, sql, *binds):
 def test_the_categories_of_the_links_set(cur):
     for name, kind, cname in (('LINK_CAT_Z', 'I', 'Πωλήσεις εμπορευμάτων'), ('LINK_CAT_PY_GROSS', 'E', 'Αμοιβές προσωπικού'),
                               ('LINK_CAT_PY_EFKA', 'E', 'Εισφορές εργοδότη'),
-                              ('LINK_CAT_BANK_FEE', 'E', 'Προμήθειες και έξοδα τράπεζας')):
+                              ('LINK_CAT_BANK_FEE', 'E', 'Προμήθειες και έξοδα τράπεζας'),
+                              ('LINK_CAT_RV', 'I', 'Παροχή υπηρεσιών')):
         assert row(cur, 'select value from ee_setting where name = :1', name)[0] == str(cat(cur, kind, cname))
-    assert row(cur, 'select count(*) from ee_link_run')[0] == 3
+    assert row(cur, 'select count(*) from ee_link_run')[0] == 4
+
+
+def test_a_visit_paid_an_income_without_vat_once(cur):
+    a = lk(cur, 'add_visit', int, 990101, D, 40.5, 'CARD', 'Επίσκεψη: Έλεγχος - Ιατρός (lab)')
+    assert lk(cur, 'add_visit', int, 990101, D, 40.5, 'CARD', 'Επίσκεψη') == a                 # again: the same
+    assert row(cur, 'select kind, net, vat, gross, vat_code, doc_type, doc_no, paid_by, source, descr from ee_entry where id = :1', a) == (
+        'I', 40.5, 0, 40.5, '0', 'ΑΠΥ', '990101', 'CARD', 'RV:PAY:990101', 'Επίσκεψη: Έλεγχος - Ιατρός (lab)')
+    b = lk(cur, 'add_visit', int, 990102, D, 30, 'cash', None)
+    assert row(cur, 'select paid_by, descr from ee_entry where id = :1', b) == ('CASH', 'Επίσκεψη')
+    assert 'EE-131' in error_of(cur, lk, 'add_visit', int, 990103, D, 0, 'CASH', 'x')
+    # cancelled at the appointments: its entry cancelled, once; one that never came: nothing
+    assert lk(cur, 'cancel_visit', int, 990101, 'λάθος ποσό') == 1
+    assert row(cur, 'select status, cancel_reason from ee_entry where id = :1', a) == ('X', 'Ακυρώθηκε στα ραντεβού: λάθος ποσό')
+    assert lk(cur, 'cancel_visit', int, 990101, 'ξανά') == 0
+    assert lk(cur, 'cancel_visit', int, 990199, None) == 0
+    lp(cur, 'set_setting', 'LINK_CAT_RV', str(cat(cur, 'I', 'Λοιπά έσοδα')))
+    assert 'EE-133' in error_of(cur, lp, 'set_setting', 'LINK_CAT_RV', str(cat(cur, 'E', 'Ενοίκια')))
 
 
 def test_a_z_an_income_for_each_rate_once(cur):
